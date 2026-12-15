@@ -291,6 +291,18 @@
     .carta.read .wrap{grid-template-columns:1fr}
     .carta.read .c-pages,.carta.read .c-next{position:static;max-height:none}
   }
+  /* móvil: la carta es UNA tira que se baja con el dedo, todas las hojas seguidas (antes había que
+     pasar de hoja deslizando, y a ese ancho no se leía); tocar una hoja la amplía al doble */
+  @media (max-width:760px){
+    .carta .wrap,.carta.read .wrap{display:flex;flex-direction:column;gap:0;margin-top:72px;height:calc(100% - 72px);padding:0 12px 40px;overflow:auto;overscroll-behavior:contain;-webkit-overflow-scrolling:touch}
+    .carta .c-pages,.carta.read .c-pages{flex:none;position:sticky;top:0;left:0;z-index:5;width:100vw;margin:0 -12px 12px;padding:8px 12px;background:rgba(27,26,23,.9);backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px)}
+    .carta .c-stage,.carta.read .c-stage{flex:none;align-self:flex-start}
+    .carta.zoom .c-stage{width:200%}
+    .carta .c-page,.carta.read .c-page{aspect-ratio:auto;background:none;box-shadow:none;border-radius:0;overflow:visible;display:flex;flex-direction:column;gap:12px;cursor:zoom-in}
+    .carta.zoom .c-page{cursor:zoom-out}
+    .carta .c-page img{position:relative;inset:auto;height:auto;aspect-ratio:1414/2000;border-radius:8px;background:#fff;clip-path:none!important;transform:none!important;scroll-margin-top:64px}
+    .carta .c-page .lupa,.carta .hint{display:none}
+  }
 
   /* ---------- 02 · INTRODUCCIÓN ---------- */
   .intro-s{position:relative;background:transparent;min-height:100vh;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;padding:14vh 20px 10vh;overflow:hidden}
@@ -1370,7 +1382,17 @@ window.ozioLibs.then(motion => {
   let cI = -1;
   // la hoja que se muestra y sus vecinas se piden ya (van en «lazy»): al pasar de hoja nunca se ve en blanco
   const near = (imgs, i) => [i - 1, i, i + 1].forEach(j => { const im = imgs[(j + imgs.length) % imgs.length]; if (im.loading === 'lazy') im.loading = 'eager'; });
+  // móvil: todas las hojas seguidas en una tira que se baja con el dedo (ver el CSS de max-width:760px)
+  const tira = matchMedia('(max-width:760px)');
+  const markPage = i => { cI = i; cThs.forEach((b, j) => b.setAttribute('aria-pressed', j === i)); const b = cThs[i]; if (b) cPages.scrollTo({ left: b.offsetLeft - (cPages.clientWidth - b.offsetWidth) / 2, behavior: reduce ? 'auto' : 'smooth' }); };
   const setPage = i => {
+    if (tira.matches) {
+      // elegir una hoja es bajar hasta ella
+      if (i < 0 || i >= C.length) return;
+      near(cImgs, i); markPage(i);
+      wrap.scrollTo({ top: Math.max(0, cImgs[i].offsetTop - 64), behavior: reduce ? 'auto' : 'smooth' });
+      return;
+    }
     if (i === cI || i < 0 || i >= C.length) return;
     const prev = cI, down = prev < i; cI = i; near(cImgs, i);
     cThs.forEach((b, j) => b.setAttribute('aria-pressed', j === i));
@@ -1444,8 +1466,29 @@ window.ozioLibs.then(motion => {
   (window.requestIdleCallback || (f => setTimeout(f, 1500)))(loadLive);
   setPage(0);
   // "dándole click a cada hoja se pueda leer": la hoja crece y se lee con scroll; otro clic la devuelve a su sitio
-  const setRead = on => { carta.classList.toggle('read', on); wrap.scrollTop = 0; cPage.setAttribute('aria-label', on ? 'Volver a la vista de la carta' : 'Ampliar la hoja para leerla'); };
-  cPage.addEventListener('click', () => setRead(!carta.classList.contains('read')));
+  const setRead = on => { if (tira.matches) { carta.classList.remove('read'); return; } carta.classList.toggle('read', on); wrap.scrollTop = 0; cPage.setAttribute('aria-label', on ? 'Volver a la vista de la carta' : 'Ampliar la hoja para leerla'); };
+  cPage.addEventListener('click', e => {
+    if (!tira.matches) { setRead(!carta.classList.contains('read')); return; }
+    // en la tira, tocar amplía al doble (y otra vez, vuelve), dejando a la vista el punto tocado
+    const r = cPage.getBoundingClientRect(), fx = (e.clientX - r.left) / r.width, fy = (e.clientY - r.top) / r.height;
+    const zoom = carta.classList.toggle('zoom');
+    cPage.setAttribute('aria-label', zoom ? 'Volver al tamaño normal' : 'Ampliar la carta');
+    const n = cPage.getBoundingClientRect();
+    wrap.scrollBy({ left: n.left + fx * n.width - e.clientX, top: n.top + fy * n.height - e.clientY, behavior: 'instant' });
+  });
+  // en la tira, el índice de arriba marca la hoja que se está leyendo
+  let tiraRaf = 0;
+  wrap.addEventListener('scroll', () => {
+    if (!tira.matches || tiraRaf) return;
+    tiraRaf = requestAnimationFrame(() => {
+      tiraRaf = 0;
+      const y = wrap.scrollTop + wrap.clientHeight * .35;
+      let i = 0; cImgs.forEach((im, j) => { if (im.offsetTop <= y) i = j; });
+      if (i !== cI) { near(cImgs, i); markPage(i); }
+    });
+  }, { passive: true });
+  // al girar el móvil o cambiar de ancho, cada vista empieza limpia
+  tira.addEventListener('change', () => { carta.classList.remove('zoom', 'read'); wrap.scrollTo(0, 0); const i = Math.max(cI, 0); cI = -1; setPage(i); });
   cPage.addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); cPage.click(); } });
 
   let lenis = null, cartaOpen = false;
@@ -1453,7 +1496,7 @@ window.ozioLibs.then(motion => {
     if (cartaOpen) return; cartaOpen = true;
     const x = e?.clientX ?? innerWidth / 2, y = e?.clientY ?? innerHeight / 2;
     carta.style.setProperty('--cx', x + 'px'); carta.style.setProperty('--cy', y + 'px');
-    setRead(false); showLive(false);
+    setRead(false); showLive(false); carta.classList.remove('zoom'); if (tira.matches) { wrap.scrollTo(0, 0); markPage(0); }
     carta.classList.add('open'); document.documentElement.classList.add('carta-open'); lenis?.stop();
     const R = Math.hypot(Math.max(x, innerWidth - x), Math.max(y, innerHeight - y));
     if (!window.gsap || reduce) { carta.style.clipPath = 'none'; return; }
@@ -1482,7 +1525,7 @@ window.ozioLibs.then(motion => {
   // la rueda pasa de hoja (un gesto, una hoja); en modo lectura la rueda es el scroll de la hoja
   let wheelAcc = 0, wheelT, wheelLock = 0;
   carta.addEventListener('wheel', e => {
-    if (carta.classList.contains('read') || e.timeStamp < wheelLock) return;
+    if (carta.classList.contains('read') || tira.matches || e.timeStamp < wheelLock) return;
     wheelAcc += e.deltaY; clearTimeout(wheelT); wheelT = setTimeout(() => wheelAcc = 0, 400);
     if (Math.abs(wheelAcc) < 140) return;
     const dir = Math.sign(wheelAcc); wheelAcc = 0; wheelLock = e.timeStamp + 900; flip(dir);
@@ -1490,7 +1533,7 @@ window.ozioLibs.then(motion => {
   let ty0 = 0;
   carta.addEventListener('touchstart', e => ty0 = e.touches[0].clientY, { passive: true });
   carta.addEventListener('touchend', e => {
-    if (carta.classList.contains('read')) return;
+    if (carta.classList.contains('read') || tira.matches) return;
     const dy = ty0 - e.changedTouches[0].clientY, scrollable = wrap.scrollHeight > wrap.clientHeight + 2;
     const atEnd = !scrollable || wrap.scrollTop + wrap.clientHeight >= wrap.scrollHeight - 2, atTop = !scrollable || wrap.scrollTop <= 2;
     if (dy > 80 && atEnd) flip(1); else if (dy < -80 && atTop) flip(-1);
